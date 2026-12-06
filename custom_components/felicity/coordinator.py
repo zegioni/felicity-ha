@@ -33,7 +33,7 @@ _LOGGER = logging.getLogger(__name__)
 HISTORY_DAYS_CACHED = 8              # one day of minute history is about 4 MB
 FINAL_AFTER = timedelta(minutes=15)  # the cloud uploads a day's last minutes a little after midnight
 METERS = ("solar", "grid_export", "battery_charge", "battery_discharge")
-DAYS_VERSION = 7                     # bump when a day summary changes, so kept days are computed again
+DAYS_VERSION = 8                     # bump when a day summary changes, so kept days are computed again
 BACKFILL_PAUSE = 10                  # seconds between two past days fetched in the background
 BACKFILL_EMPTY_STOP = 31             # past days without data in a row: the start of the history is reached
 BACKFILL_MAX_DAYS = 92               # about three months back

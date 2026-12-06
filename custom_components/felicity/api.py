@@ -55,6 +55,9 @@ def scale_powers(record: dict, factor: float) -> None:
                 pass
 
 
+HISTORY_PAGE = 300  # realtime records per page of a day's history
+
+
 class FelicityApiError(Exception):
     """The API (or the network on the way to it) failed."""
 
@@ -163,16 +166,25 @@ class FelicityClient:
     async def history_page(self, sn: str, date: str, n: int = 1) -> dict:
         """One page of a day's realtime records ({dataList, totalPage}); the cloud lists the newest first."""
         return await self._request("GET", f"/openApi/data/deviceDataHistory/{sn}",
-                                   params={"dateStr": f"{date} 00:00:00", "pageNum": n, "pageSize": 300}) or {}
+                                   params={"dateStr": f"{date} 00:00:00", "pageNum": n, "pageSize": HISTORY_PAGE}) or {}
 
     async def history(self, sn: str, date: str) -> list[dict]:
         """All realtime records of one device for a day (date = YYYY-MM-DD), oldest first. Pages are fetched in parallel."""
         first = await self.history_page(sn, date, 1)
         out: list[dict] = list(first.get("dataList") or [])
-        total = min(int(first.get("totalPage") or 1), 20)
+        total = min(int(first.get("totalPage") or 0), 20)
         if total > 1:
             for d in await asyncio.gather(*(self.history_page(sn, date, n) for n in range(2, total + 1))):
                 out += d.get("dataList") or []
+        elif not total and len(out) >= HISTORY_PAGE:
+            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on until a short page
+            n = 2
+            while n <= 20:
+                rows = (await self.history_page(sn, date, n)).get("dataList") or []
+                out += rows
+                if len(rows) < HISTORY_PAGE:
+                    break
+                n += 1
         out.sort(key=lambda r: r.get("deviceDataTime") or "")
         return out
 
