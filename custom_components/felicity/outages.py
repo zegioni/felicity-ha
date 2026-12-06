@@ -20,6 +20,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.storage import Store
@@ -160,10 +161,43 @@ def _day_slots(hours: dict) -> list[str]:
     return out
 
 
-def schedule(preset: dict, fact: dict, queue: str | None, now: datetime) -> dict:
+def notchalert_days(hass: HomeAssistant, queue: str | None, now: datetime) -> dict[str, list[str]]:
+    """Today's and tomorrow's 48 half hours for the queue from the NotchAlert integration, if it is set up for the
+    same queue: a second source of DTEK's schedule for when the site keeps its bot filter in front of us.
+    Half hours past NotchAlert's known_until stay "unknown"; a day it knows nothing of is left out."""
+    if not queue:
+        return {}
+    reg = er.async_get(hass)
+    for st in hass.states.async_all("sensor"):
+        a = st.attributes
+        if not ("intervals" in a and "known_until" in a and a.get("group") == queue.replace("GPV", "")):
+            continue
+        ent = reg.async_get(st.entity_id)
+        if not ent or ent.platform != "notchalert" or st.state in ("unavailable", "unknown") or not a.get("known_until"):
+            continue
+        known = datetime.fromisoformat(a["known_until"])
+        spans = [(datetime.fromisoformat(i["start"]), datetime.fromisoformat(i["end"]), i.get("state"))
+                 for i in a.get("intervals") or [] if i.get("start") and i.get("end")]
+        out = {}
+        for offset in (0, 1):
+            day = (now.astimezone(KYIV) + timedelta(days=offset)).replace(hour=0, minute=0, second=0, microsecond=0)
+            if day >= known:
+                continue
+            slots = []
+            for i in range(48):
+                t = day + timedelta(minutes=30 * i)
+                k = next((k for a0, b0, k in spans if a0 <= t < b0), None)
+                slots.append("unknown" if t >= known else k if k in ("off", "maybe") else "on")
+            out[day.date().isoformat()] = slots
+        return out
+    return {}
+
+
+def schedule(preset: dict, fact: dict, queue: str | None, now: datetime, extra: dict[str, list[str]] | None = None) -> dict:
     """Today and tomorrow for a queue as DTEK announced them ("fact"), and what follows from that right now. Without
     an announced schedule there is power by the schedule: the week's plan (where outages are always "possible") is
-    kept apart, for display only once outages are announced."""
+    kept apart, for display only once outages are announced. `extra`: days from a second source (notchalert_days),
+    used for a day DTEK's own data lacks."""
     now = now.astimezone(KYIV)
     days, plan = [], {}
     for wd, hours in ((preset.get("data") or {}).get(queue) or {}).items():
@@ -171,8 +205,9 @@ def schedule(preset: dict, fact: dict, queue: str | None, now: datetime) -> dict
     for offset in (0, 1):
         day = (now + timedelta(days=offset)).replace(hour=0, minute=0, second=0, microsecond=0)
         announced = ((fact.get("data") or {}).get(str(int(day.timestamp()))) or {}).get(queue)
-        days.append({"date": day.date().isoformat(), "source": "fact" if announced else None,
-                     "slots": _day_slots(announced) if announced else []})
+        other = (extra or {}).get(day.date().isoformat())
+        days.append({"date": day.date().isoformat(), "source": "fact" if announced else "notchalert" if other else None,
+                     "slots": _day_slots(announced) if announced else other or []})
     flat = [(datetime.fromisoformat(d["date"]).replace(tzinfo=KYIV) + timedelta(minutes=30 * i), s, d["source"])
             for d in days for i, s in enumerate(d["slots"])]
     cur = next((x for x in flat if x[0] <= now < x[0] + timedelta(minutes=30)), None)
@@ -259,7 +294,8 @@ class OutageCoordinator(DataUpdateCoordinator[dict]):
         s = self.data or {}
         house = s.get("house") or {}
         q = queues_of(house)
-        out = schedule(s.get("preset") or {}, s.get("fact") or {}, q[0] if q else None, now)
+        out = schedule(s.get("preset") or {}, s.get("fact") or {}, q[0] if q else None, now,
+                       notchalert_days(self.hass, q[0] if q else None, now))
         checked = s.get("checked_at")
         out.update(queues=q, address=self.address, region=self.region_name, blocked=self.blocked, error=self.error,
                    checked=datetime.fromtimestamp(checked, KYIV).isoformat() if checked else None,

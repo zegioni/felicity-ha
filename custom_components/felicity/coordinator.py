@@ -630,7 +630,7 @@ class FelicityCoordinator(DataUpdateCoordinator[dict]):
         if self.outages and self.outages.data:
             view = self.outages.view()
             for d in view["days"]:
-                if d["source"] != "fact":
+                if d["source"] not in ("fact", "notchalert"):
                     continue
                 start = datetime.fromisoformat(d["date"]).replace(tzinfo=KYIV_TZ)
                 for i, s in enumerate(d["slots"]):
