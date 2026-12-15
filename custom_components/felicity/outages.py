@@ -161,6 +161,12 @@ def _day_slots(hours: dict) -> list[str]:
     return out
 
 
+def _aware(value) -> datetime:
+    """A time from another integration's attributes (an ISO string or a datetime), in Kyiv time when it has no zone."""
+    t = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return t if t.tzinfo else t.replace(tzinfo=KYIV)
+
+
 def notchalert_days(hass: HomeAssistant, queue: str | None, now: datetime) -> dict[str, list[str]]:
     """Today's and tomorrow's 48 half hours for the queue from the NotchAlert integration, if it is set up for the
     same queue: a second source of DTEK's schedule for when the site keeps its bot filter in front of us.
@@ -175,9 +181,12 @@ def notchalert_days(hass: HomeAssistant, queue: str | None, now: datetime) -> di
         ent = reg.async_get(st.entity_id)
         if not ent or ent.platform != "notchalert" or st.state in ("unavailable", "unknown") or not a.get("known_until"):
             continue
-        known = datetime.fromisoformat(a["known_until"])
-        spans = [(datetime.fromisoformat(i["start"]), datetime.fromisoformat(i["end"]), i.get("state"))
-                 for i in a.get("intervals") or [] if i.get("start") and i.get("end")]
+        try:
+            known = _aware(a["known_until"])
+            spans = [(_aware(i["start"]), _aware(i["end"]), i.get("state"))
+                     for i in a.get("intervals") or [] if i.get("start") and i.get("end")]
+        except (TypeError, ValueError, KeyError, AttributeError):  # a second source never breaks the schedule
+            return {}
         out = {}
         for offset in (0, 1):
             day = (now.astimezone(KYIV) + timedelta(days=offset)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -193,11 +202,13 @@ def notchalert_days(hass: HomeAssistant, queue: str | None, now: datetime) -> di
     return {}
 
 
-def schedule(preset: dict, fact: dict, queue: str | None, now: datetime, extra: dict[str, list[str]] | None = None) -> dict:
+def schedule(preset: dict, fact: dict, queue: str | None, now: datetime, extra: dict[str, list[str]] | None = None,
+             prefer_extra: bool = False) -> dict:
     """Today and tomorrow for a queue as DTEK announced them ("fact"), and what follows from that right now. Without
     an announced schedule there is power by the schedule: the week's plan (where outages are always "possible") is
     kept apart, for display only once outages are announced. `extra`: days from a second source (notchalert_days),
-    used for a day DTEK's own data lacks."""
+    used for a day DTEK's own data lacks, or for every day it has when prefer_extra (DTEK's data is stale: the site
+    is blocking us and may have changed the schedule since)."""
     now = now.astimezone(KYIV)
     days, plan = [], {}
     for wd, hours in ((preset.get("data") or {}).get(queue) or {}).items():
@@ -206,6 +217,8 @@ def schedule(preset: dict, fact: dict, queue: str | None, now: datetime, extra: 
         day = (now + timedelta(days=offset)).replace(hour=0, minute=0, second=0, microsecond=0)
         announced = ((fact.get("data") or {}).get(str(int(day.timestamp()))) or {}).get(queue)
         other = (extra or {}).get(day.date().isoformat())
+        if other and prefer_extra:
+            announced = None
         days.append({"date": day.date().isoformat(), "source": "fact" if announced else "notchalert" if other else None,
                      "slots": _day_slots(announced) if announced else other or []})
     flat = [(datetime.fromisoformat(d["date"]).replace(tzinfo=KYIV) + timedelta(minutes=30 * i), s, d["source"])
@@ -295,7 +308,7 @@ class OutageCoordinator(DataUpdateCoordinator[dict]):
         house = s.get("house") or {}
         q = queues_of(house)
         out = schedule(s.get("preset") or {}, s.get("fact") or {}, q[0] if q else None, now,
-                       notchalert_days(self.hass, q[0] if q else None, now))
+                       notchalert_days(self.hass, q[0] if q else None, now), prefer_extra=self.blocked)
         checked = s.get("checked_at")
         out.update(queues=q, address=self.address, region=self.region_name, blocked=self.blocked, error=self.error,
                    checked=datetime.fromtimestamp(checked, KYIV).isoformat() if checked else None,

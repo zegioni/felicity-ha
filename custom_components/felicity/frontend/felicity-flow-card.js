@@ -692,7 +692,8 @@ class FelicityFlowCard extends HTMLElement {
     // a red cross on the icon when that side is not there (no grid, no panels, no battery, output off)
     const below = (x, min) => x !== null && x < min;
     const pvV = ["pv1", "pv2", "pv3", "pv4"].map((k) => v[k + "_volt"]).filter((x) => x !== null);
-    const off = { sun: pvV.length > 0 && Math.max(...pvV) < DC_MIN_V, grid: below(v.grid_volt, AC_MIN_V),
+    const night = this._hass?.states["sun.sun"]?.state === "below_horizon";  // panels read 0 V after dark: not a fault
+    const off = { sun: !night && pvV.length > 0 && Math.max(...pvV) < DC_MIN_V, grid: below(v.grid_volt, AC_MIN_V),
       bat: below(v.battery_voltage, DC_MIN_V), home: below(v.load_volt, AC_MIN_V) };
     const cross = `<i class="x"><svg viewBox="0 0 10 10" width="8" height="8" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 2l6 6M8 2 2 8"/></svg></i>`;
     const node = (cls, icon, label, value, sub, col, extra = "") => `
