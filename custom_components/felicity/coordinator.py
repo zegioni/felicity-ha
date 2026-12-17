@@ -546,7 +546,10 @@ class FelicityCoordinator(DataUpdateCoordinator[dict]):
         floor = dict(floor) if d == day else {}
 
         def keep(key: str, value: float) -> float:
-            floor[key] = max(round(value, 3), floor.get(key, 0.0))
+            old = floor.get(key, 0.0)
+            if old > 50 * max(value, 1.0):  # kept from a wrong power unit (×1000), not a real higher total
+                old = 0.0
+            floor[key] = max(round(value, 3), old)
             return floor[key]
         for z in b["zones"]:
             z["grid_kwh"], z["grid_cost"] = keep(z["id"], z["grid_kwh"]), keep(f"{z['id']}:cost", z["grid_cost"])
