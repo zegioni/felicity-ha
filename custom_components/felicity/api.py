@@ -41,7 +41,7 @@ def powers_in_kw(record: dict) -> bool | None:
             va, pw = abs(float(record[v]) * float(record[i])), abs(float(record[p]))
         except (KeyError, TypeError, ValueError):
             continue
-        if va >= 300 and pw > 0:
+        if va >= 30 and pw > 0:  # W vs kW differ a thousandfold: even a small flow (120 V grids, low loads) tells
             return pw / va < 0.05
     return None
 

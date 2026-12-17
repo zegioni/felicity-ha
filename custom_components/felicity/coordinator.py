@@ -33,7 +33,7 @@ _LOGGER = logging.getLogger(__name__)
 HISTORY_DAYS_CACHED = 8              # one day of minute history is about 4 MB
 FINAL_AFTER = timedelta(minutes=15)  # the cloud uploads a day's last minutes a little after midnight
 METERS = ("solar", "grid_export", "battery_charge", "battery_discharge")
-DAYS_VERSION = 8                     # bump when a day summary changes, so kept days are computed again
+DAYS_VERSION = 9                     # bump when a day summary changes, so kept days are computed again
 BACKFILL_PAUSE = 10                  # seconds between two past days fetched in the background
 BACKFILL_EMPTY_STOP = 31             # past days without data in a row: the start of the history is reached
 BACKFILL_MAX_DAYS = 92               # about three months back
@@ -349,7 +349,9 @@ class FelicityCoordinator(DataUpdateCoordinator[dict]):
                 rows.append(r)
         if vote:
             votes = [v for v in map(powers_in_kw, rows) if v is not None]
-            self._history_kw[key] = not votes or votes.count(False) <= len(votes) / 2
+            # no votes (no flow all day): the documented unit, W on IVGM and kW elsewhere
+            self._history_kw[key] = votes.count(False) <= len(votes) / 2 if votes else \
+                not (self._model(key.split(":")[0]) or "").upper().startswith("IVGM")
         if not self._history_kw.get(key, True):  # history powers are kept in kW
             for r in rows:
                 scale_powers(r, 0.001)
