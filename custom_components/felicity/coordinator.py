@@ -325,7 +325,7 @@ class FelicityCoordinator(DataUpdateCoordinator[dict]):
         return rows
 
     async def _download(self, sn: str, day: str, have: list[dict] | None = None) -> list[dict]:
-        """The day's rows. With rows already kept, only the newest page (300 minutes) is fetched and appended when it
+        """The day's rows. With rows already kept, only the newest page (about 100 minutes) is fetched and appended when it
         overlaps them; otherwise the whole day is fetched."""
         if have:
             page = (await self.client.history_page(sn, day)).get("dataList") or []

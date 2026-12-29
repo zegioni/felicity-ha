@@ -60,7 +60,8 @@ def scale_powers(record: dict, factor: float) -> None:
                 pass
 
 
-HISTORY_PAGE = 300  # realtime records per page of a day's history
+HISTORY_PAGE = 100  # realtime records per page of a day's history (the cloud cuts off answers of 200 or more)
+HISTORY_PAGES = 30  # at most this many pages of a day (about 1450 records a day, batteries about 1750)
 
 
 class FelicityApiError(Exception):
@@ -177,19 +178,23 @@ class FelicityClient:
         """All realtime records of one device for a day (date = YYYY-MM-DD), oldest first. Pages are fetched in parallel."""
         first = await self.history_page(sn, date, 1)
         out: list[dict] = list(first.get("dataList") or [])
-        total = min(int(first.get("totalPage") or 0), 20)
+        total = min(int(first.get("totalPage") or 0), HISTORY_PAGES)
         if total > 1:
             for d in await asyncio.gather(*(self.history_page(sn, date, n) for n in range(2, total + 1))):
                 out += d.get("dataList") or []
         elif not total and len(out) >= HISTORY_PAGE:
-            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on until a short page
-            n = 2
-            while n <= 20:
-                rows = (await self.history_page(sn, date, n)).get("dataList") or []
-                out += rows
-                if len(rows) < HISTORY_PAGE:
-                    break
-                n += 1
+            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on, a few pages at a
+            # time, until a short page
+            n, done = 2, False
+            while n <= HISTORY_PAGES and not done:
+                batch = range(n, min(n + 4, HISTORY_PAGES + 1))
+                for d in await asyncio.gather(*(self.history_page(sn, date, k) for k in batch)):
+                    rows = d.get("dataList") or []
+                    out += rows
+                    if len(rows) < HISTORY_PAGE:
+                        done = True
+                        break
+                n += len(batch)
         out.sort(key=lambda r: r.get("deviceDataTime") or "")
         return out
 
