@@ -100,12 +100,18 @@ class FelicityClient:
         if auth:
             await self._ensure_token()
             headers["Authorization"] = self._token
-        try:
-            async with self._session.request(method, API + path, params=params, json=body, headers=headers,
-                                             timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:  # ValueError: an HTML error page instead of JSON
-            raise FelicityApiError(f"{path}: {err!r}") from err
+        for attempt in range(3):
+            try:
+                async with self._session.request(method, API + path, params=params, json=body, headers=headers,
+                                                 timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    data = await resp.json(content_type=None)
+                break
+            except aiohttp.ClientPayloadError as err:  # the cloud cut the answer off: a read asks again, a bit later
+                if method != "GET" or attempt == 2:
+                    raise FelicityApiError(f"{path}: {err!r}") from err
+                await asyncio.sleep(1 + 2 * attempt)
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:  # ValueError: an HTML error page, not JSON
+                raise FelicityApiError(f"{path}: {err!r}") from err
         code = data.get("code") if isinstance(data, dict) else None
         if auth and retry and code in TOKEN_EXPIRED:  # the server dropped the token before its stated expiry
             self._token = None
@@ -183,11 +189,11 @@ class FelicityClient:
             for d in await asyncio.gather(*(self.history_page(sn, date, n) for n in range(2, total + 1))):
                 out += d.get("dataList") or []
         elif not total and len(out) >= HISTORY_PAGE:
-            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on, a few pages at a
-            # time, until a short page
+            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on, two pages at a
+            # time (more at once makes it cut answers off), until a short page
             n, done = 2, False
             while n <= HISTORY_PAGES and not done:
-                batch = range(n, min(n + 4, HISTORY_PAGES + 1))
+                batch = range(n, min(n + 2, HISTORY_PAGES + 1))
                 for d in await asyncio.gather(*(self.history_page(sn, date, k) for k in batch)):
                     rows = d.get("dataList") or []
                     out += rows
