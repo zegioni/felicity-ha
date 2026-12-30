@@ -61,7 +61,8 @@ def scale_powers(record: dict, factor: float) -> None:
 
 
 HISTORY_PAGE = 100  # realtime records per page of a day's history (the cloud cuts off answers of 200 or more)
-HISTORY_PAGES = 30  # at most this many pages of a day (about 1450 records a day, batteries about 1750)
+HISTORY_PAGES = 60  # at most this many pages of a day (about 1450 records a day, batteries about 1750)
+HISTORY_AT_ONCE = 2  # history pages in flight at once, for the whole client: more makes the cloud cut answers off
 
 
 class FelicityApiError(Exception):
@@ -93,6 +94,7 @@ class FelicityClient:
         self._refresh: str | None = None
         self._expires = 0.0
         self._lock = asyncio.Lock()
+        self._pages = asyncio.Semaphore(HISTORY_AT_ONCE)
 
     async def _request(self, method: str, path: str, *, params: dict | None = None, body: dict | None = None,
                        auth: bool = True, retry: bool = True) -> Any:
@@ -106,11 +108,13 @@ class FelicityClient:
                                                  timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     data = await resp.json(content_type=None)
                 break
-            except aiohttp.ClientPayloadError as err:  # the cloud cut the answer off: a read asks again, a bit later
+            except (aiohttp.ClientPayloadError, aiohttp.ServerDisconnectedError, ValueError) as err:
+                # the cloud cut the answer off (a short body, a dropped connection, half a JSON): a read asks again,
+                # a bit later (ValueError is also an HTML error page instead of JSON: asked again too)
                 if method != "GET" or attempt == 2:
                     raise FelicityApiError(f"{path}: {err!r}") from err
                 await asyncio.sleep(1 + 2 * attempt)
-            except (aiohttp.ClientError, TimeoutError, ValueError) as err:  # ValueError: an HTML error page, not JSON
+            except (aiohttp.ClientError, TimeoutError) as err:
                 raise FelicityApiError(f"{path}: {err!r}") from err
         code = data.get("code") if isinstance(data, dict) else None
         if auth and retry and code in TOKEN_EXPIRED:  # the server dropped the token before its stated expiry
@@ -177,11 +181,12 @@ class FelicityClient:
 
     async def history_page(self, sn: str, date: str, n: int = 1) -> dict:
         """One page of a day's realtime records ({dataList, totalPage}); the cloud lists the newest first."""
-        return await self._request("GET", f"/openApi/data/deviceDataHistory/{sn}",
-                                   params={"dateStr": f"{date} 00:00:00", "pageNum": n, "pageSize": HISTORY_PAGE}) or {}
+        async with self._pages:
+            return await self._request("GET", f"/openApi/data/deviceDataHistory/{sn}",
+                                       params={"dateStr": f"{date} 00:00:00", "pageNum": n, "pageSize": HISTORY_PAGE}) or {}
 
     async def history(self, sn: str, date: str) -> list[dict]:
-        """All realtime records of one device for a day (date = YYYY-MM-DD), oldest first. Pages are fetched in parallel."""
+        """All realtime records of one device for a day (date = YYYY-MM-DD), oldest first. Pages are fetched a couple at a time."""
         first = await self.history_page(sn, date, 1)
         out: list[dict] = list(first.get("dataList") or [])
         total = min(int(first.get("totalPage") or 0), HISTORY_PAGES)
@@ -189,11 +194,11 @@ class FelicityClient:
             for d in await asyncio.gather(*(self.history_page(sn, date, n) for n in range(2, total + 1))):
                 out += d.get("dataList") or []
         elif not total and len(out) >= HISTORY_PAGE:
-            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on, two pages at a
-            # time (more at once makes it cut answers off), until a short page
+            # the cloud sometimes reports totalPage 0 for a day it has several pages of: read on, a couple of pages
+            # at a time, until a short page
             n, done = 2, False
             while n <= HISTORY_PAGES and not done:
-                batch = range(n, min(n + 2, HISTORY_PAGES + 1))
+                batch = range(n, min(n + HISTORY_AT_ONCE, HISTORY_PAGES + 1))
                 for d in await asyncio.gather(*(self.history_page(sn, date, k) for k in batch)):
                     rows = d.get("dataList") or []
                     out += rows
