@@ -5,8 +5,8 @@ Replayed over 11 real days (real load and outages, the rules that were set) it f
 1.4 % on average and the grid import within 2.4 %.
 
 Behaviour of an IVAM in time-of-use mode, as observed on a real system:
-- a rule with grid charging on charges the battery from the grid at the rule's power until its SOC; the home runs
-  on the grid meanwhile;
+- a rule with grid charging on charges the battery from the grid until its SOC; the home runs on the grid meanwhile.
+  Grid Charge Current sets the speed (40 A = 2.16 kW, 55 A = 2.98 kW, 70 A = 3.78 kW), not the rule's power;
 - a rule without grid charging lets the battery carry the home down to the rule's SOC, at most at the rule's power;
   the rest, and everything once the SOC is reached, comes from the grid;
 - solar covers the home first, its surplus charges the battery;
@@ -37,6 +37,7 @@ class System:
     max_discharge_w: float = 6000.0
     charge_eff: float = 0.95                # battery energy stored per grid kWh put in
     idle_grid_w: float = 40.0               # what the inverter takes from the grid on its own
+    grid_charge_w: float | None = None      # charging power from the grid when a setting fixes it, else the rule's
 
 
 def _hours(t: str) -> float:
@@ -77,7 +78,7 @@ def simulate(soc: float, steps: list[tuple[float, float, float, bool, float]], r
         if not grid_up:  # outage: the battery alone, down to the shutdown level
             batt, lo = -net, system.shutdown_soc
         elif rule and rule.grid_charge and soc < rule.soc:
-            batt, hi = min(rule.power, system.max_discharge_w), rule.soc
+            batt, hi = system.grid_charge_w or min(rule.power, system.max_discharge_w), rule.soc
         elif net < 0:
             batt = -net  # solar surplus charges the battery
         elif rule and not rule.grid_charge and soc > rule.soc:

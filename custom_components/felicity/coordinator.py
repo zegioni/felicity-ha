@@ -589,6 +589,13 @@ class FelicityCoordinator(DataUpdateCoordinator[dict]):
         return {**battery_runtime(self._recent.get(sn, []), num("emsSoc"), reserve, self.capacity_kwh(sn),
                                   load if live else None, past=past or None), "reserve_source": source}
 
+    def _grid_charge_w(self, sn: str, num) -> float | None:
+        """Charging power from the grid on an IVAM: Grid Charge Current, at most Max Charge, at the ~54 V of a charging
+        battery. None on other models (T-REX has an on/off under the same key) and without the setting."""
+        if not (self._model(sn) or "").upper().startswith("IVAM"):
+            return None
+        return min(num("gridChargeCurrent", 0.0), num("batteryMaxChargedCurrent", 1000.0)) * 54 or None
+
     def _plan_inputs(self, sn: str) -> dict:
         """What the planner needs from now to the end of tomorrow: the battery level, the home's usual use and solar by
         hour, prices, announced outages, the inverter's limits and its current rules; {"error"} when not ready."""
@@ -628,7 +635,8 @@ class FelicityCoordinator(DataUpdateCoordinator[dict]):
         m = re.search(r"~\s*(\d+)", str((params.get("ecoRule1.power") or {}).get("rang") or ""))
         power_max = float(m.group(1)) if m else 6000.0
         system = System(capacity_kwh=self.capacity_kwh(sn), shutdown_soc=num("batteryShutdownSoc", 10.0),
-                        max_discharge_w=min(power_max, num("batteryMaxDischargeCurrent", 120.0) * 51.2))
+                        max_discharge_w=min(power_max, num("batteryMaxDischargeCurrent", 120.0) * 51.2),
+                        grid_charge_w=self._grid_charge_w(sn, num))
         if system.capacity_kwh <= 0:
             return {"error": "battery capacity unknown"}
         off = []  # announced outages, as local times
